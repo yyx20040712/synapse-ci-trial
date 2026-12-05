@@ -6,13 +6,20 @@
  * ④ 有效账本副本删某 passed 题 ok 行（留 attempt 与 app-exit）→逐题首窗判据红。
  *
  * 只用注入缝（fs/spawnSync/roundFactory）与无窗假数据，不对宿主 PID 发信号、
- * 不触真实构建与真窗。实现=tests/utils/history-e2e-runner-core.mjs＋
+ * 不触真实构建与真窗；④C 记账表征例外用真实临时目录承载回执落盘（用毕即删，
+ * 不触构建/真窗/宿主 PID）。实现=tests/utils/history-e2e-runner-core.mjs＋
  * history-e2e-judge.mjs（seam 仅供本件；生产入口 scripts/run-history-e2e.mjs
  * 不传 deps）。
  */
 import { describe, expect, it } from 'vitest'
-import { runHistoryE2E } from '../../utils/history-e2e-runner-core.mjs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, win32 as winPath } from 'node:path'
+import { planCells, runHistoryE2E } from '../../utils/history-e2e-runner-core.mjs'
+import type { HistoryE2ECellEvidenceContext } from '../../utils/history-e2e-runner-core.mjs'
 import { judgeHistoryCell } from '../../utils/history-e2e-judge.mjs'
+import { makeCellEvidenceCollector, recordNotRunCells } from '../../../scripts/run-history-e2e.mjs'
+import type { CellEvidenceRequest } from '../../../scripts/run-history-e2e.mjs'
 
 const RUN_ID = '3f2504e0-4f89-11d3-9a0c-0305e82c3301'
 const LEDGER_RUN = 'lr-fakerun'
@@ -613,5 +620,323 @@ describe('history-e2e-runner 四条负控', () => {
     })
     expect(result.ok).toBe(false)
     expect(result.reasons.some((r) => r.includes('outputDir'))).toBe(true)
+  })
+
+  // [④C §4.1 2026-12-05] Windows 同叶分隔符别例族——③既有修复（a0088956 judge
+  // 双侧反斜杠→正斜杠归一）的后补表征测试，非自然「修前红→修后绿」；③红证引
+  // PR #6 CI 二跑实测记录（Windows 上 PW 把 config outputDir 报告为正斜杠、
+  // 本侧 win32 join 请求为反斜杠——原字符串比较把同叶误判「不符」）。红证另以
+  // 文件备份法变异 judge（比较回退为原字符串等值）复取：同叶别例红、负控保持
+  // 红，还原后同测全绿（备份即删、diff 确认为空）——留档仓外档案区。
+  it('judge Windows 同叶别例：win32 join 请求（反斜杠）↔ PW 报告（正斜杠）应判同', () => {
+    // Linux 上构造两形态：请求叶＝path.win32.join（runner-core 原生 join 产物形态），
+    // 报告 outputDir＝正斜杠（PW toPosixPath 报告形态）
+    const leafAbs = winPath.join('D:', 'repo', 'test-results', `run-${RUN_ID}-w5-isolation`)
+    const reportLeaf = `D:/repo/test-results/run-${RUN_ID}-w5-isolation`
+    expect(leafAbs.split('\\').length).toBeGreaterThan(1) // 前置：确为反斜杠形态
+    const result = judgeHistoryCell({
+      activeCell: 'w5:isolation',
+      specFiles: [W5_SPEC],
+      report: reportOf(reportLeaf, 'isolation'),
+      ledgerRaw: ledgerRawOf('isolation', true),
+      roundRunId: LEDGER_RUN,
+      roundSummary: ROUND_SUMMARY_OK,
+      scan: SCAN_OK,
+      expectedLeafAbs: leafAbs,
+      caseAudit: true
+    })
+    expect(result.ok, JSON.stringify(result.reasons)).toBe(true)
+  })
+
+  it('judge Windows 路径负控：错盘（D: 报告 ↔ E: 请求）仍红', () => {
+    const result = judgeHistoryCell({
+      activeCell: 'w5:isolation',
+      specFiles: [W5_SPEC],
+      report: reportOf(`D:/repo/test-results/run-${RUN_ID}-w5-isolation`, 'isolation'),
+      ledgerRaw: ledgerRawOf('isolation', true),
+      roundRunId: LEDGER_RUN,
+      roundSummary: ROUND_SUMMARY_OK,
+      scan: SCAN_OK,
+      expectedLeafAbs: winPath.join('E:', 'repo', 'test-results', `run-${RUN_ID}-w5-isolation`),
+      caseAudit: true
+    })
+    expect(result.ok).toBe(false)
+    expect(result.reasons.some((r) => r.includes('outputDir'))).toBe(true)
+  })
+
+  it('judge Windows 路径负控：错叶（同盘不同 UUID）仍红', () => {
+    const otherUuid = '0f2504e0-4f89-11d3-9a0c-0305e82c3302'
+    const result = judgeHistoryCell({
+      activeCell: 'w5:isolation',
+      specFiles: [W5_SPEC],
+      report: reportOf(`D:/repo/test-results/run-${RUN_ID}-w5-isolation`, 'isolation'),
+      ledgerRaw: ledgerRawOf('isolation', true),
+      roundRunId: LEDGER_RUN,
+      roundSummary: ROUND_SUMMARY_OK,
+      scan: SCAN_OK,
+      expectedLeafAbs: winPath.join('D:', 'repo', 'test-results', `run-${otherUuid}-w5-isolation`),
+      caseAudit: true
+    })
+    expect(result.ok).toBe(false)
+    expect(result.reasons.some((r) => r.includes('outputDir'))).toBe(true)
+  })
+
+  it('judge Windows 路径负控：app project 缺 outputDir 仍红', () => {
+    const reportMissing = JSON.parse(JSON.stringify(reportOf('/irrelevant', 'isolation'))) as {
+      config: { projects: Array<Record<string, unknown>> }
+    }
+    delete reportMissing.config.projects[0]?.outputDir
+    const result = judgeHistoryCell({
+      activeCell: 'w5:isolation',
+      specFiles: [W5_SPEC],
+      report: reportMissing,
+      ledgerRaw: ledgerRawOf('isolation', true),
+      roundRunId: LEDGER_RUN,
+      roundSummary: ROUND_SUMMARY_OK,
+      scan: SCAN_OK,
+      expectedLeafAbs: winPath.join('D:', 'repo', 'test-results', `run-${RUN_ID}-w5-isolation`),
+      caseAudit: true
+    })
+    expect(result.ok).toBe(false)
+    expect(result.reasons.some((r) => r.includes('outputDir'))).toBe(true)
+  })
+
+  it('judge Windows 路径负控：`..` 段不消解（词法别名不判同）仍红', () => {
+    const dotted = `D:/repo/test-results/run-${RUN_ID}-w5-isolation/../run-${RUN_ID}-w5-isolation`
+    const result = judgeHistoryCell({
+      activeCell: 'w5:isolation',
+      specFiles: [W5_SPEC],
+      report: reportOf(dotted, 'isolation'),
+      ledgerRaw: ledgerRawOf('isolation', true),
+      roundRunId: LEDGER_RUN,
+      roundSummary: ROUND_SUMMARY_OK,
+      scan: SCAN_OK,
+      expectedLeafAbs: winPath.join('D:', 'repo', 'test-results', `run-${RUN_ID}-w5-isolation`),
+      caseAudit: true
+    })
+    expect(result.ok).toBe(false)
+    expect(result.reasons.some((r) => r.includes('outputDir'))).toBe(true)
+  })
+
+  it('judge 路径形态负控：POSIX 报告 ↔ win 盘符请求（跨形态非同叶）仍红', () => {
+    // POSIX 原样对照：归一只统一分隔符形态，不把 /repo/… 判成 D:/repo/…
+    const result = judgeHistoryCell({
+      activeCell: 'w5:isolation',
+      specFiles: [W5_SPEC],
+      report: reportOf(`/repo/test-results/run-${RUN_ID}-w5-isolation`, 'isolation'),
+      ledgerRaw: ledgerRawOf('isolation', true),
+      roundRunId: LEDGER_RUN,
+      roundSummary: ROUND_SUMMARY_OK,
+      scan: SCAN_OK,
+      expectedLeafAbs: winPath.join('D:', 'repo', 'test-results', `run-${RUN_ID}-w5-isolation`),
+      caseAudit: true
+    })
+    expect(result.ok).toBe(false)
+    expect(result.reasons.some((r) => r.includes('outputDir'))).toBe(true)
+  })
+})
+
+/**
+ * [F-TESTSYS-01 ④C §4.4] 历史逐格取件回调五例：规划红→绿清单三例（连续两格
+ * 更换 latest／失败格仍取档且保留子码／前一格缺摘要不能冒用后一格）＋两条
+ * born-green 表征（暂存变量剥离；审查 W-01 未启动格 not_run 记账直测——构建
+ * 前红全格记账、中途停止后格记账且当前格真实回执原样保留）。覆盖两面：
+ * runner-core 的 onCellEvidence 注入缝（位置=endRound→collectParentRoundSummary
+ * 之后、子码早退/judge 与下一次 spawn 之前；异常单列 evidenceErrors 不改子码/
+ * 判据）＋scripts/run-history-e2e.mjs 的装配映射（cellEvidenceRequest/
+ * makeCellEvidenceCollector——只从格内读父摘要，绝不指向仓根共享 latest）与
+ * recordNotRunCells 记账（W-01 最小导出缝）。
+ * 取件替身只探「映射到的 summaryPath 是否在档」：collectRoundEvidence 自身的
+ * 缺摘要→failed 合约已由 ④B ci-e2e-evidence.test.ts 28 例锁定，此处不重演。
+ * 记账表征例用真实临时目录承载回执落盘（用毕即删）。
+ */
+describe('history-e2e-runner ④C 逐格取件回调', () => {
+  function probeCollect(state: FakeState, calls: CellEvidenceRequest[]) {
+    return (request: CellEvidenceRequest) => {
+      calls.push(request)
+      if (state.files.has(normPath(request.summaryPath))) {
+        return { status: 'collected', publishable: true, publishedFiles: [`publish/${request.slot}/probe`] }
+      }
+      return { status: 'failed', publishable: false, publishedFiles: [], reasons: [`round-summary 不可用（探针替身：路径缺失）：${request.summaryPath}`] }
+    }
+  }
+
+  it('连续两格更换 latest：每格取件只指向本格格内摘要（不冒仓根共享 latest）', async () => {
+    const state = freshState()
+    // 仓根共享 latest（子 CLI exit 摘要步产物，后格会覆盖前格）预置陈旧内容：
+    // 装配若把它当取件源，两格都取到同一份——§4.4「不在 job 末尾追 latest」禁的形态
+    state.files.set('/repo/test-results/round-summary-latest.json', '{"schema":"stale-repo-root-latest"}')
+    const calls: CellEvidenceRequest[] = []
+    const receipts: string[] = []
+    const collector = makeCellEvidenceCollector({
+      repoRoot: '/repo',
+      stagingRoot: '/staging',
+      platform: 'linux',
+      collect: probeCollect(state, calls),
+      writeReceipt: (path) => { receipts.push(normPath(path)) }
+    })
+    const result = await runHistoryE2E({ groupArg: 'w5', repoRoot: '/repo', env: { PATH: '/bin', HOME: '/x' }, platform: 'linux', deps: { ...fakeDeps(state), onCellEvidence: collector } })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(calls.map((c) => c.slot)).toEqual(['history-w5-isolation', 'history-w5-regular'])
+    expect(calls.map((c) => normPath(c.summaryPath))).toEqual([
+      `/repo/test-results/history-e2e/${RUN_ID}/w5-isolation/round-summary-latest.json`,
+      `/repo/test-results/history-e2e/${RUN_ID}/w5-regular/round-summary-latest.json`
+    ])
+    for (const call of calls) {
+      expect(normPath(call.summaryPath)).not.toBe('/repo/test-results/round-summary-latest.json')
+      expect(call.expectedStamp).toBe(`${RUN_ID}-${call.slot.replace('history-', '')}`)
+      expect(call.expectedLabel).toBe(call.slot)
+      expect(call.expectedPlatform).toBe('linux')
+      // 轮号=T2 轮号（每格自己的 lr-… 轮，不是父层 UUID）
+      expect(call.roundNo).toBe(LEDGER_RUN)
+      expect(normPath(call.roundDir)).toBe(`/repo/test-results/history-e2e/${RUN_ID}/${call.slot.replace('history-', '')}`)
+    }
+    expect(receipts).toEqual([
+      `/staging/results/history-w5-isolation-${LEDGER_RUN}.json`,
+      `/staging/results/history-w5-regular-${LEDGER_RUN}.json`
+    ])
+  })
+
+  it('失败格仍取档且父层保留原子码；取件回调异常单列（不进 reasons、不改 23）', async () => {
+    // 第一跑：取件成功——失败格（子码 23）同样执行取件并留回执，退出码仍 23
+    const state1 = freshState()
+    state1.pwStatusByIndex = [23]
+    const calls1: CellEvidenceRequest[] = []
+    const ctxChildStatus: Array<number | null> = []
+    const collector1 = makeCellEvidenceCollector({
+      repoRoot: '/repo',
+      stagingRoot: '/staging',
+      platform: 'linux',
+      collect: probeCollect(state1, calls1),
+      writeReceipt: () => {}
+    })
+    const onCellEvidence = (ctx: HistoryE2ECellEvidenceContext) => { ctxChildStatus.push(ctx.childStatus); collector1(ctx) }
+    const result1 = await runHistoryE2E({ groupArg: 'w5', repoRoot: '/repo', env: { PATH: '/bin', HOME: '/x' }, platform: 'linux', deps: { ...fakeDeps(state1), onCellEvidence } })
+    expect(result1.ok).toBe(false)
+    expect(result1.code).toBe(23)
+    expect(result1.childStatus).toBe(23)
+    expect(ctxChildStatus).toEqual([23])
+    expect(calls1.map((c) => c.slot)).toEqual(['history-w5-isolation'])
+    expect(result1.evidenceErrors).toEqual([])
+    // 第二跑：取件回调抛异常——异常单列 evidenceErrors，不进 reasons、不改 23、该格无回执
+    const state2 = freshState()
+    state2.pwStatusByIndex = [23]
+    const receipts2: string[] = []
+    const collector2 = makeCellEvidenceCollector({
+      repoRoot: '/repo',
+      stagingRoot: '/staging',
+      platform: 'linux',
+      collect: () => { throw new Error('取件器暂存根消失') },
+      writeReceipt: (path) => { receipts2.push(normPath(path)) }
+    })
+    const result2 = await runHistoryE2E({ groupArg: 'w5', repoRoot: '/repo', env: { PATH: '/bin', HOME: '/x' }, platform: 'linux', deps: { ...fakeDeps(state2), onCellEvidence: collector2 } })
+    expect(result2.ok).toBe(false)
+    expect(result2.code).toBe(23)
+    expect(result2.childStatus).toBe(23)
+    expect((result2.evidenceErrors ?? []).join('\n')).toContain('取件器暂存根消失')
+    expect(JSON.stringify(result2.reasons)).not.toContain('取件器暂存根消失')
+    expect(receipts2).toEqual([])
+  })
+
+  it('负控：前一格格内缺摘要→取件失败零发布，不得冒用仓根共享 latest（即使其中是后格内容）', async () => {
+    const state = freshState()
+    // 隔离格父层收口被拒（输入快照缺失→collectParentRoundSummary 不落格内摘要；
+    // judge 因缺账转红停止——回调先于 judge，judge 红格同样走取件同一路）。
+    // 仓根共享 latest 预置后一格（regular）身份的内容：装配若错指向仓根 latest
+    // 就会把它冒充隔离格摘要取走——本负控拦截该装配缺陷。
+    const staleRegular = { ...roundSummaryInputFixture('regular'), pwRunStamp: `${RUN_ID}-w5-regular` }
+    state.files.set('/repo/test-results/round-summary-latest.json', JSON.stringify(staleRegular))
+    const calls: CellEvidenceRequest[] = []
+    const collector = makeCellEvidenceCollector({
+      repoRoot: '/repo',
+      stagingRoot: '/staging',
+      platform: 'linux',
+      collect: probeCollect(state, calls),
+      writeReceipt: (path, content) => { state.files.set(normPath(path), content) }
+    })
+    const result = await runHistoryE2E({ groupArg: 'w5', repoRoot: '/repo', env: { PATH: '/bin', HOME: '/x' }, platform: 'linux', deps: { ...fakeDeps(state, { snapshotRaw: null }), onCellEvidence: collector } })
+    expect(result.ok).toBe(false)
+    expect(result.code).toBe(10)
+    expect(calls.map((c) => c.slot)).toEqual(['history-w5-isolation'])
+    const mapped = normPath(calls[0]?.summaryPath ?? '')
+    expect(mapped).toBe(`/repo/test-results/history-e2e/${RUN_ID}/w5-isolation/round-summary-latest.json`)
+    expect(mapped).not.toBe('/repo/test-results/round-summary-latest.json')
+    const receiptRaw = state.files.get(normPath(`/staging/results/history-w5-isolation-${LEDGER_RUN}.json`))
+    expect(receiptRaw, '失败取件也应留回执（末尾 CI 完整性检查的判红凭据）').toBeDefined()
+    const receipt = JSON.parse(receiptRaw ?? '{}') as { status: string; publishable: boolean; publishedFiles: string[] }
+    expect(receipt.status).toBe('failed')
+    expect(receipt.publishable).toBe(false)
+    expect(receipt.publishedFiles).toEqual([])
+  })
+
+  // [④C §4.4] 后补表征例（born green——剥离机制=③既有 cleanEnv 合约，①/①b 已
+  // 锁 SYNAPSE_* 前缀模式）：装配开关变量属 SYNAPSE_* 剥离面——暂存根路径不得
+  // 泄漏进任何 build/PW 子环境；同时外层协议守卫只拒 CELL/RUN_ID，本变量在即
+  // 正常开跑（零 build 拒绝面不得误伤装配开关）。
+  it('④C 表征：暂存根环境变量不泄漏进 build/PW 子环境且不触发外层协议守卫', async () => {
+    const state = freshState()
+    const env = { PATH: '/bin', HOME: '/x', SYNAPSE_CI_E2E_EVIDENCE_STAGING: '/runner/temp/w4c-evidence' }
+    const result = await runHistoryE2E({ groupArg: 'w5', repoRoot: '/repo', env, platform: 'linux', deps: fakeDeps(state) })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(state.spawnCalls.length).toBeGreaterThanOrEqual(3)
+    for (const sp of state.spawnCalls) {
+      expect(sp.env.SYNAPSE_CI_E2E_EVIDENCE_STAGING).toBeUndefined()
+    }
+    expect(state.spawnCalls.filter((c) => c.args.includes('test'))).toHaveLength(2)
+  })
+
+  // [审查 W-01] 未启动格 not_run 记账直测（scripts/run-history-e2e.mjs 主流程
+  // recordNotRunCells，经其导出面——W-01 最小测试缝，只加 export 不改行为）。
+  // born-green 表征：测的是本批已实现行为，不伪装自然红、不做变异取红。用真实
+  // 临时目录承载回执落盘（不触构建/真窗/宿主 PID；用毕即删）。
+  it('④C 记账表征（born green）：构建前红——全部计划格逐格记 not_run 回执、不造摘要', () => {
+    const staging = mkdtempSync(join(tmpdir(), 'w4c-notrun-build-red-'))
+    try {
+      const planned = planCells('all')
+      expect(planned).toHaveLength(10) // 前置：all=十格（w2–w8 十槽位）
+      recordNotRunCells({ stagingRoot: staging, planned, executed: [], reason: '构建前红——not_run 记账，不造摘要' })
+      const resultsDir = join(staging, 'results')
+      const names = readdirSync(resultsDir).sort()
+      // 恰十个槽位回执集合（逐格一档，不合并不遗漏）
+      expect(names).toEqual(planned.map((c) => `history-${c.group}-${c.phase}-not-run.json`).sort())
+      for (const name of names) {
+        const receipt = JSON.parse(readFileSync(join(resultsDir, name), 'utf-8')) as { slot: string; status: string; publishable: boolean; publishedFiles: string[]; reasons: string[] }
+        expect(receipt.status).toBe('not_run')
+        expect(receipt.publishable).toBe(false)
+        expect(receipt.publishedFiles).toEqual([])
+        expect(receipt.reasons[0] ?? '').toContain('not_run')
+      }
+      // 不造摘要：零发布（publish/ 不存在）、无任何摘要形文件
+      expect(existsSync(join(staging, 'publish'))).toBe(false)
+      expect(names.some((n) => n.includes('round-summary'))).toBe(false)
+    } finally {
+      rmSync(staging, { recursive: true, force: true })
+    }
+  })
+
+  it('④C 记账表征（born green）：中途停止——当前格保留真实回执、后续格记 not_run、不冒用不造摘要', () => {
+    const staging = mkdtempSync(join(tmpdir(), 'w4c-notrun-stop-'))
+    try {
+      const planned = planCells('w5')
+      // 预写隔离格「真实回执」（形态=取件回调在格运行时已写的 EvidenceResult）
+      const resultsDir = join(staging, 'results')
+      mkdirSync(resultsDir, { recursive: true })
+      const realReceipt = { slot: 'history-w5-isolation', status: 'collected', publishable: true, publishedFiles: ['publish/history-w5-isolation/lr-x/test-results/round-summary-latest.json'] }
+      const isoReceiptPath = join(resultsDir, 'history-w5-isolation-lr-fakerun.json')
+      writeFileSync(isoReceiptPath, JSON.stringify(realReceipt))
+      // 隔离格失败停止：executed 只含隔离格（常规格未启动）
+      recordNotRunCells({ stagingRoot: staging, planned, executed: [{ cell: 'w5:isolation' }], reason: '本格未启动（前一格失败停止）——not_run 记账，不造摘要' })
+      const names = readdirSync(resultsDir).sort()
+      // 恰两份：隔离格真实回执原样在档＋常规格 not_run 记账
+      expect(names).toEqual(['history-w5-isolation-lr-fakerun.json', 'history-w5-regular-not-run.json'])
+      // 真实回执字节原样——不被 not_run 覆盖、不冒用为后格凭据
+      expect(readFileSync(isoReceiptPath, 'utf-8')).toBe(JSON.stringify(realReceipt))
+      const regReceipt = JSON.parse(readFileSync(join(resultsDir, 'history-w5-regular-not-run.json'), 'utf-8')) as { slot: string; status: string; publishedFiles: string[] }
+      expect(regReceipt.slot).toBe('history-w5-regular')
+      expect(regReceipt.status).toBe('not_run')
+      expect(regReceipt.publishedFiles).toEqual([])
+    } finally {
+      rmSync(staging, { recursive: true, force: true })
+    }
   })
 })

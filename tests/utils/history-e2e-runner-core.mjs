@@ -13,18 +13,21 @@
  *    后才写 `private:true, main:'main/index.js'` 私有包。只给隔离 build 注入
  *    SYNAPSE_BUILD_HISTORY_ISOLATION=1。
  * 3. 逐格串行执行：每格显式 `--output <仓根>/test-results/run-<runId>-<组档>`
- *    （只接受尚不存在的固定叶目录）；PW 子环境从父环境白名单重组（PATH/HOME＋
- *    Windows Path/SystemRoot），不带波次/rollout/禁账/CI/G0 凭据/显示等外层
- *    变量；CELL＋RUN_ID＋T2 父层轮 env 显式下发。Linux 每个 PW 调用套
+ *    （只接受尚不存在的固定叶目录）；PW/构建子环境按黑名单剥离外层试验面
+ *    （SYNAPSE_*、CI、PW_*、T4_LEGACY_EVIDENCE 四类模式，实现见 cleanEnv），
+ *    桌面/显示/locale 等宿主变量全量保留；CELL＋RUN_ID＋T2 父层轮 env 显式
+ *    下发。Linux
+ *    每个 PW 调用套
  *    scripts/run-e2e-1024.sh 显示包装（内外退出码契约）；Windows 直接执行本地
  *    Node CLI。子码非零保留原值返回，外层失败不盖 0。
  * 4. 判结果（judgeHistoryCell，不写第二本账）：每格 pw.json、子码、T2 执行轮落
  *    test-results/history-e2e/<runId>/<组档>/（不在 PW 会预清目录内）；判据
  *    红即本格失败（code 10），首败保留组/档/标题/子码/证据路径。
  *
- * 注入缝（fs/spawnSync/roundFactory/makeRunId/summarizeRound/scanLedger）仅供
- * tests/unit/tools/history-e2e-runner.test.ts；生产入口不传 deps。类型垫片=
- * 同名 .d.mts。
+ * 注入缝（fs/spawnSync/roundFactory/makeRunId/summarizeRound/scanLedger/
+ * onCellEvidence——④C 逐格取件，仅显式 CI 暂存上下文由生产入口装配）仅供
+ * tests/unit/tools/history-e2e-runner.test.ts 与 scripts/run-history-e2e.mjs；
+ * 正常本地运行不传 deps。类型垫片=同名 .d.mts。
  */
 import { spawnSync as realSpawnSync } from 'node:child_process'
 import * as realFs from 'node:fs'
@@ -171,7 +174,7 @@ function collectParentRoundSummary({ fs, writeSummary, repoRoot, evidenceDir, ro
 
 /** 逐格执行＋判读（子码非零保留原值；判据红 code=10）。 */
 async function runCell(ctx) {
-  const { cell, runId, repoRoot, env, platform, fs, spawn, roundFactory, summarize, scanLedger, writeSummary, specFiles } = ctx
+  const { cell, runId, repoRoot, env, platform, fs, spawn, roundFactory, summarize, scanLedger, writeSummary, onCellEvidence, specFiles } = ctx
   const [group, phase] = cell.split(':')
   const evidenceDir = join(repoRoot, 'test-results', 'history-e2e', runId, `${group}-${phase}`)
   const leafAbs = join(repoRoot, 'test-results', `run-${runId}-${group}-${phase}`)
@@ -227,7 +230,35 @@ async function runCell(ctx) {
   // 成功路径进 judge reasons——只追加自己的缺证面，不改子码透传与既有判据
   const summaryNotes = []
   collectParentRoundSummary({ fs, writeSummary, repoRoot, evidenceDir, round, childStatus, notes: summaryNotes })
+  // [F-TESTSYS-01 ④C §4.4] 逐格取件回调（可选父层同步缝；正常本地不装配，生产
+  // 入口仅显式 CI 暂存上下文传）：位置=collectParentRoundSummary 之后、子码早退
+  // /judge 与下一次 spawn 之前——成功格、失败格、judge 红而子码 0 的格走同一
+  // 路（回调先于 judge，judge 红时取件已完成）。回调只收父层已知身份（UUID/
+  // 组/档/T2 runId/round.dir/格目录/输出叶/子码），不含判读结果；格判读行归
+  // judge 路径，不在回调里产生。装配侧只从格内读父摘要
+  // （run-history-e2e.mjs cellEvidenceRequest）。异常单列 evidenceErrors：不进
+  // reasons、不改子码/判据（父层留原子码），由末尾 CI 完整性检查按回执缺失
+  // 独立判红。
+  const evidenceErrors = []
+  if (typeof onCellEvidence === 'function') {
+    try {
+      onCellEvidence({
+        cell, runId, group, phase,
+        t2RunId: round.runId(),
+        roundDir: round.dir,
+        evidenceDir,
+        leafAbs,
+        childStatus
+      })
+    } catch (err) {
+      const message = `逐格取件回调异常（${cell}）：${err instanceof Error ? err.message : String(err)}`
+      evidenceErrors.push(message)
+      console.log(`[history-e2e 取件异常 ${cell}] ${message}——单列不判格，回执缺失由末尾 CI 完整性检查独立判红`)
+    }
+  }
   if (childStatus !== 0) {
+    // [④C §4.4] 子码非零格的判读行：记子码本身、judge 标 not_run（不调 judge）
+    console.log(`[history-e2e 格判读 ${cell}] ${JSON.stringify({ judge: 'not_run', childStatus })}`)
     return {
       ok: false,
       code: childStatus ?? 1,
@@ -236,6 +267,7 @@ async function runCell(ctx) {
         `playwright test（${cell}）子码 ${childStatus ?? `signal-${String(r.signal)}`}——子码保留原值，不盖 0`,
         ...summaryNotes
       ],
+      evidenceErrors,
       attemptsPath: round.attemptsPath,
       ...failBase
     }
@@ -276,6 +308,17 @@ async function runCell(ctx) {
     caseAudit: platform === 'linux',
     extraReasons: summaryNotes
   })
+  // [④C §4.4/§4.6] 子码 0 路径只调唯一一次原 judge（上方，未变）；判读结果在
+  // 下一次 spawn 前写入作业日志（本函数返回后才轮到下一格）：组档、project、
+  // 仓内相对 spec、原标题路径与真实状态（run/skip）＋格判读一行可核。
+  console.log(`[history-e2e 格判读 ${cell}] ${JSON.stringify({
+    judge: verdict.ok ? 'pass' : 'red',
+    project: 'app',
+    spec: specFiles,
+    run: verdict.titles.run,
+    skip: verdict.titles.skip,
+    ...(verdict.ok ? {} : { failingTitles: verdict.failingTitles })
+  })}`)
   if (!verdict.ok) {
     return {
       ok: false,
@@ -284,11 +327,12 @@ async function runCell(ctx) {
       reasons: verdict.reasons,
       failingTitles: verdict.failingTitles,
       titles: verdict.titles,
+      evidenceErrors,
       attemptsPath: round.attemptsPath,
       ...failBase
     }
   }
-  return { ok: true, cell, evidenceDir, titles: verdict.titles, ledgerOkCount: verdict.ledgerOkCount, ledgerAttemptCount: verdict.ledgerAttemptCount }
+  return { ok: true, cell, evidenceDir, titles: verdict.titles, ledgerOkCount: verdict.ledgerOkCount, ledgerAttemptCount: verdict.ledgerAttemptCount, evidenceErrors }
 }
 
 /**
@@ -388,6 +432,8 @@ export async function runHistoryE2E({
   }
   const evidenceBase = join(repoRoot, 'test-results', 'history-e2e', runId)
   const results = []
+  // ④C 逐格取件异常单列聚合（不参与退出码——末尾 CI 完整性检查独立判红）
+  const evidenceErrors = []
   for (const cell of cells) {
     const outcome = await runCell({
       cell: cell.cell,
@@ -402,12 +448,14 @@ export async function runHistoryE2E({
       summarize,
       scanLedger,
       writeSummary,
+      onCellEvidence: deps.onCellEvidence,
       buildRoot
     })
     results.push({ cell: outcome.cell, ok: outcome.ok, titles: outcome.titles ?? null, evidenceDir: outcome.evidenceDir ?? null })
+    evidenceErrors.push(...(outcome.evidenceErrors ?? []))
     if (!outcome.ok) {
-      return { ...outcome, buildRoot, runId, results, evidenceBase, buildDirs }
+      return { ...outcome, buildRoot, runId, results, evidenceBase, buildDirs, evidenceErrors }
     }
   }
-  return { ok: true, code: 0, runId, buildRoot, buildDirs, evidenceBase, results }
+  return { ok: true, code: 0, runId, buildRoot, buildDirs, evidenceBase, results, evidenceErrors }
 }
