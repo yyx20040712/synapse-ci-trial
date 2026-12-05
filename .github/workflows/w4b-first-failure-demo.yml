@@ -1,0 +1,107 @@
+# [④B W4B §3.3] 成功作业首败取件演示（手动触发；wave4-impl-plan §3.2/§3.3）。
+# 绿臂 demo-green＝wave2 夹具（无 Electron、无窗；A 轮首败后框架 retry 绿、业务
+# 退出 0）→ PW 步后立即逐轮取件（scripts/ci-e2e-evidence.mjs collect）→ 完整性
+# 检查（回执 status=collected 且 publishable=true）→ has_publishable 门上传
+# （always() 且取件合格，非 failure()）：同一 artifact 含本轮摘要与首败原文/
+# 核准小附件。红臂 demo-red-old-failure-gate＝同一夹具配旧 failure() 上传门：
+# job 成功→上传步被条件跳过→run 无本 job artifact（「job 绿却无可取的本轮首错」
+# 的条件差别对照）。两臂不 build Electron、不进 PR 门、不触真实业务用例；
+# 本演示不入 flake 台账。PW_RUN_STAMP＝ci-<run_id>-<attempt>-<臂>（每 run 唯一）。
+name: w4b-first-failure-demo
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: w4b-demo
+  cancel-in-progress: false
+
+jobs:
+  demo-green:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PW_RUN_STAMP: ci-${{ github.run_id }}-${{ github.run_attempt }}-w4b-demo-green
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # ④B §3.3 绿对照命令（原样）：固定唯一 stamp、同一输入、业务退出 0
+      - name: Run wave2 first-failure fixture (retry-green)
+        id: w2_fixture
+        shell: bash
+        run: node node_modules/playwright/cli.js test --config=tests/diagnostics/wave2-first-failure/playwright.config.ts --project=app --retries=1 -g "W2 首败后框架重试绿"
+
+      # §3.2.1 即时取件：早于任何后续 PW 步；取件缺陷退出码 3 单列红（不吞）
+      - name: Collect round evidence
+        if: ${{ always() && (steps.w2_fixture.outcome == 'success' || steps.w2_fixture.outcome == 'failure') }}
+        shell: bash
+        run: node scripts/ci-e2e-evidence.mjs collect --staging-root "$RUNNER_TEMP/w4b-evidence" --slot w2-fixture --stamp "$PW_RUN_STAMP" --platform win32 --label playwright-cli --result-json "$RUNNER_TEMP/w4b-evidence-result/w2-fixture.json"
+
+      # §3.2.5 完整性检查＝has_publishable 门的输入（回执缺档/不合格不放行）
+      - name: Evidence completeness check
+        id: bundle
+        if: always()
+        shell: bash
+        run: |
+          node -e "const fs=require('fs');const r=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));if(r.status!=='collected'||r.publishable!==true){console.error(JSON.stringify(r,null,2));process.exit(1)}" "$RUNNER_TEMP/w4b-evidence-result/w2-fixture.json"
+          echo "has_publishable=true" >> "$GITHUB_OUTPUT"
+
+      # §3.2.6 上传门＝always() && has_publishable（非 failure()）；一个 job 一个
+      # 不可变包；if-no-files-found: error
+      - name: Upload verified evidence bundle
+        if: ${{ always() && steps.bundle.outputs.has_publishable == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-evidence-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/w4b-evidence/publish
+          retention-days: 7
+          if-no-files-found: error
+
+  # 红对照：同一夹具＋旧 failure() 门——job 成功⇒无可取的本轮首错（只演示条件
+  # 差别，不为负控刻意上传旧全根）
+  demo-red-old-failure-gate:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PW_RUN_STAMP: ci-${{ github.run_id }}-${{ github.run_attempt }}-w4b-demo-red
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run wave2 first-failure fixture (old-gate arm)
+        shell: bash
+        run: node node_modules/playwright/cli.js test --config=tests/diagnostics/wave2-first-failure/playwright.config.ts --project=app --retries=1 -g "W2 首败后框架重试绿"
+
+      # 旧门形态：failure() 条件＋test-results 全根（③ 前 ci.yml:90–99 语义）
+      - name: Old-style upload gated on failure()
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy-failure-upload-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results
+          retention-days: 7
