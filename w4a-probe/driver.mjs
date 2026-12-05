@@ -240,7 +240,7 @@ async function launchAndObserve(electron, o) {
   // 对账/首窗任一抛错时实例仍可被 finally 收尾（锁持有进程不得拖到 workflow 超时）
   o.onLaunched(app)
   o.onProcess(app.process())
-  const rep = await pollReport(o.reportPath, o.predicate, { label: o.label, timeoutMs: 240_000 })
+  const rep = await pollReport(o.reportPath, o.predicate, { label: o.label, timeoutMs: 600_000 })
   const mainPid = await app.evaluate(() => process.pid)
   if (rep.pid !== mainPid) failBody(`${o.role} 回执 PID 应=真实 main PID：回执 ${rep.pid}≠evaluate ${mainPid}`)
   const shellPid = app.process().pid
@@ -362,7 +362,7 @@ async function runForm(form, ctx, sink) {
     if ((await readReport(plan.report.A))?.secondInstanceCount !== 0) failBody('B（异受控目录）不得唤起 A')
 
     // ── NEG（实际 a、声明预期 b；直启——IMPL-SPEC §2.1）
-    const neg = spawnDirect({ executable: electronExe, argv: invoked.NEG, cwd: plan.col, env: roleEnv.NEG, timeoutMs: 240_000 })
+    const neg = spawnDirect({ executable: electronExe, argv: invoked.NEG, cwd: plan.col, env: roleEnv.NEG, timeoutMs: 600_000 })
     children.push(neg.child)
     negChildPid = neg.child.pid
     attachLogs('NEG', neg.child)
@@ -375,7 +375,7 @@ async function runForm(form, ctx, sink) {
       r.stage === 'prelock-userdata-mismatch' && r.exitReason === 'prelock-userdata-mismatch' &&
       r.lockObserved.called === 0 && r.lockObserved.result === null && r.importedMain === false &&
       r.businessDirSeen === null,
-      { label: 'NEG 回执应落盘且为零调用终帧（产品加载前退出）', timeoutMs: 240_000 })
+      { label: 'NEG 回执应落盘且为零调用终帧（产品加载前退出）', timeoutMs: 600_000 })
     if (repNeg.pid !== neg.child.pid) failBody(`NEG 回执 PID 应=父 spawn 子 PID：${repNeg.pid}≠${neg.child.pid}`)
     if ((await readReport(plan.report.A))?.secondInstanceCount !== 0) failBody('NEG 期间 A 不得被唤起')
 
@@ -383,7 +383,7 @@ async function runForm(form, ctx, sink) {
     const aBefore = await readReport(plan.report.A)
     if (aBefore === null || aBefore.secondInstanceCount !== 0 || aBefore.secondInstanceArgv !== null) failBody('A′ 前 A 回执应零唤起（count=0 且 argv=null）')
     snapshotA = { secondInstanceCount: aBefore.secondInstanceCount, secondInstanceArgv: aBefore.secondInstanceArgv }
-    const aprime = spawnDirect({ executable: electronExe, argv: invoked.APRIME, cwd: plan.col, env: roleEnv.APRIME, timeoutMs: 240_000 })
+    const aprime = spawnDirect({ executable: electronExe, argv: invoked.APRIME, cwd: plan.col, env: roleEnv.APRIME, timeoutMs: 600_000 })
     children.push(aprime.child)
     aprimeChildPid = aprime.child.pid
     attachLogs('APRIME', aprime.child)
@@ -392,7 +392,7 @@ async function runForm(form, ctx, sink) {
       r.lockObserved.called === 1 && r.lockObserved.result === false && r.productQuitObserved === true &&
       r.exitReason === 'single-instance-lock-false' && r.businessDirSeen === plan.profiles.a &&
       r.windowsCreated === 0 && r.secondInstanceCount === 0,
-      { label: 'A′ 应恰一次真实 false（回执实测）、走产品 quit、落 exitReason 且 businessDirSeen＝受控目录 a', timeoutMs: 240_000 })
+      { label: 'A′ 应恰一次真实 false（回执实测）、走产品 quit、落 exitReason 且 businessDirSeen＝受控目录 a', timeoutMs: 600_000 })
     if (repAp.pid !== aprime.child.pid) failBody(`A′ 回执 PID 应=父 spawn 子 PID：${repAp.pid}≠${aprime.child.pid}`)
     const apExit = await aprime.exited
     if (apExit.killedByTimeout) failBody(`A′ 超时被杀（不是「未得锁」）：${JSON.stringify(apExit)}`)
@@ -402,7 +402,7 @@ async function runForm(form, ctx, sink) {
     repAFinal = await pollReport(plan.report.A, (r) =>
       r.secondInstanceCount === 1 && Array.isArray(r.secondInstanceArgv) &&
       r.secondInstanceArgv.includes(`--synapse-lock-probe-attempt=${attemptIds.APRIME}`),
-      { label: 'A 应恰 0→1 收到 A′ 唤起且 argv 含其 attempt 标记', timeoutMs: 240_000 })
+      { label: 'A 应恰 0→1 收到 A′ 唤起且 argv 含其 attempt 标记', timeoutMs: 600_000 })
     await wmA.waitFor({ state: 'visible', timeout: 120_000 })
     windowVisibleAFinal = true
     windowTextAFinal = await wmA.textContent()

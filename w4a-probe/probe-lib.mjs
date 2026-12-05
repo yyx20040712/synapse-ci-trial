@@ -12,7 +12,10 @@
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFile, readFileSync, lstatSync, realpathSync, readdirSync, statSync } from 'node:fs'
+// [三跑根因修正] 只用同步读：fs.readFile 是回调版（await + 'utf-8' 会把字符串当
+// 回调抛 ERR_INVALID_ARG_TYPE——三跑心跳实证每 tick 皆抛、前两跑被 catch 吞成
+// null），promise 版在 node:fs/promises；轮询面 250ms 一 tick，同步读足够且免混用
+import { readFileSync, lstatSync, realpathSync, readdirSync, statSync } from 'node:fs'
 import { dirname, win32 as winPath } from 'node:path'
 
 /** 文件 sha256（副本构建/夹具校验共用；bundle 量级一次读入即可）。 */
@@ -23,7 +26,7 @@ export function sha256File(p) {
 /** 读一份夹具回执 JSON；不存在/未落盘/未写完（原子写保证不会半帧）→ null。 */
 export async function readReport(p) {
   try {
-    return JSON.parse(await readFile(p, 'utf-8'))
+    return JSON.parse(readFileSync(p, 'utf-8'))
   } catch {
     return null
   }
@@ -54,7 +57,7 @@ export async function pollReport(p, pred, { label, timeoutMs = 30_000, intervalM
       lastErr = `stat:${e instanceof Error ? (e.code ?? e.message) : String(e)}`
     }
     try {
-      r = JSON.parse(await readFile(p, 'utf-8'))
+      r = JSON.parse(readFileSync(p, 'utf-8'))
       if (firstReadOkAt === null) firstReadOkAt = Date.now() - startedAt
       lastErr = null
     } catch (e) {
