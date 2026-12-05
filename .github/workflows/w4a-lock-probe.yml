@@ -1,0 +1,50 @@
+# [④A W4A] Windows 单实例锁首探针（手动触发；IMPL-SPEC §2.8）。
+# 性质＝argvMapping 过渡轮（prep SPEC §8）：原样记录三份 argv 的 Windows 实际映射，
+# 上传回执 artifact 供主控判读；不构成任何 argv 联合证据的签收依据。
+# 纪律：仅 workflow_dispatch（无 push/PR 触发）；不写全局 env；不装系统依赖；
+# 驱动失败不阻断上传（if: always()）；C:\w4a-runs 原件记名保留由 runner 生命周期处置。
+name: w4a-lock-probe
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: w4a-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      # 驱动退出码如实保留（errors 非空⇒非 0）；失败不阻断上传步
+      - name: Run W4A lock probe driver
+        run: node w4a-probe/driver.mjs
+
+      - name: Upload probe artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: w4a-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: w4a-out
+          retention-days: 7
+          if-no-files-found: error
