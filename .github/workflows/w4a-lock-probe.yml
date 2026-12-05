@@ -17,7 +17,8 @@ concurrency:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 45
+    # [首跑实证补遗] 各级等待放宽到分钟级（冷启动 main 引导＞45s 实测）——总预算同步放宽
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4

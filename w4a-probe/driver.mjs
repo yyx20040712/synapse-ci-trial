@@ -50,9 +50,7 @@ const FORMS = ['script', 'package']
 const ROLE_TAG = { A: 'a', B: 'b', NEG: 'neg', APRIME: 'aprime' }
 const ROLES = Object.keys(ROLE_TAG)
 // 实物受控目录（judge：NEG 实物＝a；B＝b）；声明预期（NEG＝b——反例）；APPDATA 指向
-const ROLE_PROFILE = { A: 'a', B: 'b', NEG: 'a', APRIME: 'a' }
-const ROLE_EXPECTED = { A: 'a', B: 'b', NEG: 'b', APRIME: 'a' }
-const ROLE_ENVDIR = { A: 'a', B: 'b', NEG: 'a', APRIME: 'a' }
+const ROLE_PROFILE = { A: 'a', B: 'b', NEG: 'a', APRIME: 'a' }, ROLE_EXPECTED = { A: 'a', B: 'b', NEG: 'b', APRIME: 'a' }, ROLE_ENVDIR = { A: 'a', B: 'b', NEG: 'a', APRIME: 'a' }
 const RUN_ID_RE = /^w4a-\d{8}-[0-9a-f]{8}$/
 
 /** 用例体失败（IMPL-SPEC §2.6 首败保全：firstBodyError 恒居首，收尾失败不得覆盖）。 */
@@ -234,12 +232,15 @@ async function requireBusinessDirSeen(reportPath, businessDir, role) {
 /** A/B PW 启动单源（IMPL-SPEC §2.5；两实例同构）：launch（不传 executablePath）→
  *  登记持有→stderr 挂接→回执谓词轮询→PID/shellPid 对账→首窗分立断言。 */
 async function launchAndObserve(electron, o) {
-  const app = await electron.launch({ args: o.argv, cwd: o.cwd, env: o.env, timeout: 60_000 })
+  // [首跑实证 2026-12-05 run 47507154776] Windows runner 冷启动下 Electron main 引导
+  // 可超 45s（1GB 新拷贝 node_modules＋Defender 首载扫描放大）——轮询期间回执文件
+  // 尚未出现、退出时才以完整终态落盘；各级预算放宽到分钟级，矩阵机制本身首跑已证对。
+  const app = await electron.launch({ args: o.argv, cwd: o.cwd, env: o.env, timeout: 240_000 })
   // [返工缺陷 6] launch resolve 后、任何观察 await 之前先经回调登记持有——poll/PID
   // 对账/首窗任一抛错时实例仍可被 finally 收尾（锁持有进程不得拖到 workflow 超时）
   o.onLaunched(app)
   o.onProcess(app.process())
-  const rep = await pollReport(o.reportPath, o.predicate, { label: o.label, timeoutMs: 45_000 })
+  const rep = await pollReport(o.reportPath, o.predicate, { label: o.label, timeoutMs: 240_000 })
   const mainPid = await app.evaluate(() => process.pid)
   if (rep.pid !== mainPid) failBody(`${o.role} 回执 PID 应=真实 main PID：回执 ${rep.pid}≠evaluate ${mainPid}`)
   const shellPid = app.process().pid
@@ -260,7 +261,7 @@ async function assertFirstWindow(appRef, role) {
   const page = await appRef.firstWindow()
   await appRef.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]?.show() })
   const wm = page.locator('.wordmark')
-  await wm.waitFor({ state: 'visible', timeout: 30_000 })
+  await wm.waitFor({ state: 'visible', timeout: 120_000 })
   const text = await wm.textContent()
   if (text !== 'Synapse') failBody(`${role} 首窗实字应恰为 Synapse，实际 ${JSON.stringify(text)}`)
   return { page, wm, window: { visible: true, text } }
@@ -316,7 +317,10 @@ async function runForm(form, ctx, sink) {
   const children = []
   const exitFields = {}
   const stderr = Object.fromEntries(ROLES.map((r) => [r, []]))
-  const attachStderr = (role, proc) => { proc?.stderr?.on('data', (c) => stderr[role].push(c)) }
+  // [首跑实证补遗] 首跑 A 的 stderr 仅 43 字节（夹具 console.error 未达）——补挂 stdout，
+  // 双流入档供下次诊断（Electron 主进程日志面随版本/平台有差）
+  const stdout = Object.fromEntries(ROLES.map((r) => [r, []]))
+  const attachLogs = (role, proc) => { proc?.stderr?.on('data', (c) => stderr[role].push(c)); proc?.stdout?.on('data', (c) => stdout[role].push(c)) }
   try {
     plan = planFormPaths(privateRoot, form)
     const { originalSha } = buildProbeCopy(form, plan)
@@ -340,7 +344,7 @@ async function runForm(form, ctx, sink) {
     const a = await launchAndObserve(_electron, {
       role: 'A', argv: invoked.A, cwd: plan.col, env: roleEnv.A, reportPath: plan.report.A,
       onLaunched: (app) => { appA = app }, // [返工缺陷 6] launch 后先登记持有再观察
-      onProcess: (p) => attachStderr('A', p),
+      onProcess: (p) => attachLogs('A', p),
       predicate: pwPredicate(runId, 'A', attemptIds.A),
       label: 'A 应恰一次委托、lockResult=true（回执实测）、单窗'
     })
@@ -350,7 +354,7 @@ async function runForm(form, ctx, sink) {
     const b = await launchAndObserve(_electron, {
       role: 'B', argv: invoked.B, cwd: plan.col, env: roleEnv.B, reportPath: plan.report.B,
       onLaunched: (app) => { appB = app },
-      onProcess: (p) => attachStderr('B', p),
+      onProcess: (p) => attachLogs('B', p),
       predicate: pwPredicate(runId, 'B', attemptIds.B),
       label: 'B 应独立委托、lockResult=true、零唤起'
     })
@@ -358,10 +362,10 @@ async function runForm(form, ctx, sink) {
     if ((await readReport(plan.report.A))?.secondInstanceCount !== 0) failBody('B（异受控目录）不得唤起 A')
 
     // ── NEG（实际 a、声明预期 b；直启——IMPL-SPEC §2.1）
-    const neg = spawnDirect({ executable: electronExe, argv: invoked.NEG, cwd: plan.col, env: roleEnv.NEG })
+    const neg = spawnDirect({ executable: electronExe, argv: invoked.NEG, cwd: plan.col, env: roleEnv.NEG, timeoutMs: 240_000 })
     children.push(neg.child)
     negChildPid = neg.child.pid
-    attachStderr('NEG', neg.child)
+    attachLogs('NEG', neg.child)
     const negExit = await neg.exited
     if (negExit.killedByTimeout) failBody(`NEG 超时被杀（不是「未得锁」）：${JSON.stringify(negExit)}`)
     if (!(negExit.code === 2 && negExit.signal === null)) failBody(`NEG 应夹具退出 2 无信号，实际 ${JSON.stringify(negExit)}`)
@@ -371,7 +375,7 @@ async function runForm(form, ctx, sink) {
       r.stage === 'prelock-userdata-mismatch' && r.exitReason === 'prelock-userdata-mismatch' &&
       r.lockObserved.called === 0 && r.lockObserved.result === null && r.importedMain === false &&
       r.businessDirSeen === null,
-      { label: 'NEG 回执应落盘且为零调用终帧（产品加载前退出）' })
+      { label: 'NEG 回执应落盘且为零调用终帧（产品加载前退出）', timeoutMs: 240_000 })
     if (repNeg.pid !== neg.child.pid) failBody(`NEG 回执 PID 应=父 spawn 子 PID：${repNeg.pid}≠${neg.child.pid}`)
     if ((await readReport(plan.report.A))?.secondInstanceCount !== 0) failBody('NEG 期间 A 不得被唤起')
 
@@ -379,16 +383,16 @@ async function runForm(form, ctx, sink) {
     const aBefore = await readReport(plan.report.A)
     if (aBefore === null || aBefore.secondInstanceCount !== 0 || aBefore.secondInstanceArgv !== null) failBody('A′ 前 A 回执应零唤起（count=0 且 argv=null）')
     snapshotA = { secondInstanceCount: aBefore.secondInstanceCount, secondInstanceArgv: aBefore.secondInstanceArgv }
-    const aprime = spawnDirect({ executable: electronExe, argv: invoked.APRIME, cwd: plan.col, env: roleEnv.APRIME })
+    const aprime = spawnDirect({ executable: electronExe, argv: invoked.APRIME, cwd: plan.col, env: roleEnv.APRIME, timeoutMs: 240_000 })
     children.push(aprime.child)
     aprimeChildPid = aprime.child.pid
-    attachStderr('APRIME', aprime.child)
+    attachLogs('APRIME', aprime.child)
     repAp = await pollReport(plan.report.APRIME, (r) =>
       r.runId === runId && r.role === 'APRIME' && r.attemptId === attemptIds.APRIME && r.importedMain === true &&
       r.lockObserved.called === 1 && r.lockObserved.result === false && r.productQuitObserved === true &&
       r.exitReason === 'single-instance-lock-false' && r.businessDirSeen === plan.profiles.a &&
       r.windowsCreated === 0 && r.secondInstanceCount === 0,
-      { label: 'A′ 应恰一次真实 false（回执实测）、走产品 quit、落 exitReason 且 businessDirSeen＝受控目录 a' })
+      { label: 'A′ 应恰一次真实 false（回执实测）、走产品 quit、落 exitReason 且 businessDirSeen＝受控目录 a', timeoutMs: 240_000 })
     if (repAp.pid !== aprime.child.pid) failBody(`A′ 回执 PID 应=父 spawn 子 PID：${repAp.pid}≠${aprime.child.pid}`)
     const apExit = await aprime.exited
     if (apExit.killedByTimeout) failBody(`A′ 超时被杀（不是「未得锁」）：${JSON.stringify(apExit)}`)
@@ -398,8 +402,8 @@ async function runForm(form, ctx, sink) {
     repAFinal = await pollReport(plan.report.A, (r) =>
       r.secondInstanceCount === 1 && Array.isArray(r.secondInstanceArgv) &&
       r.secondInstanceArgv.includes(`--synapse-lock-probe-attempt=${attemptIds.APRIME}`),
-      { label: 'A 应恰 0→1 收到 A′ 唤起且 argv 含其 attempt 标记' })
-    await wmA.waitFor({ state: 'visible', timeout: 30_000 })
+      { label: 'A 应恰 0→1 收到 A′ 唤起且 argv 含其 attempt 标记', timeoutMs: 240_000 })
+    await wmA.waitFor({ state: 'visible', timeout: 120_000 })
     windowVisibleAFinal = true
     windowTextAFinal = await wmA.textContent()
     if (windowTextAFinal !== 'Synapse') failBody(`A′ 后 A 窗实字应保持 Synapse，实际 ${JSON.stringify(windowTextAFinal)}`)
@@ -492,22 +496,23 @@ async function runForm(form, ctx, sink) {
           sink.pushCleanup(`${form} 直启子进程退出边界未证明：${e instanceof Error ? e.message : String(e)}`)
         }
       }
-      sink.collected.push({ form, stderr, reports: plan.report })
+      sink.collected.push({ form, stderr, stdout, reports: plan.report })
     }
   }
   return result
 }
 
 /** 归档到 <checkout>\w4a-out（workflow 上传面；IMPL-SPEC §2.6）：逐实例原始回执＋
- *  stderr；回执本身由调用方最后写。C:\w4a-runs 原件记名保留不删。 */
+ *  stderr/stdout 双流；回执本身由调用方最后写。C:\w4a-runs 原件记名保留不删。 */
 function archiveArtifacts(sink) {
   mkdirSync(OUT_DIR, { recursive: true })
   for (const item of sink.collected) {
     for (const role of ROLES) {
       try {
         writeFileSync(outPathInArchive(`${item.form}-${role}-stderr.log`), Buffer.concat(item.stderr[role]))
+        writeFileSync(outPathInArchive(`${item.form}-${role}-stdout.log`), Buffer.concat(item.stdout[role]))
       } catch (e) {
-        sink.pushCleanup(`${item.form}/${role} stderr 归档失败：${e instanceof Error ? e.message : String(e)}`)
+        sink.pushCleanup(`${item.form}/${role} 日志流归档失败：${e instanceof Error ? e.message : String(e)}`)
       }
       try {
         copyFileSync(item.reports[role], outPathInArchive(`${item.form}-${role}-report.json`))

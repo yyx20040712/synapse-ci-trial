@@ -12,8 +12,8 @@
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFile, readFileSync, lstatSync, realpathSync } from 'node:fs'
-import { win32 as winPath } from 'node:path'
+import { readFile, readFileSync, lstatSync, realpathSync, readdirSync } from 'node:fs'
+import { dirname, win32 as winPath } from 'node:path'
 
 /** 文件 sha256（副本构建/夹具校验共用；bundle 量级一次读入即可）。 */
 export function sha256File(p) {
@@ -44,7 +44,12 @@ export async function pollReport(p, pred, { label, timeoutMs = 30_000, intervalM
       if (final !== null && pred(final)) return final
     }
     if (Date.now() > deadline) {
-      throw new Error(`回执轮询超时（${timeoutMs}ms）：${label}——终帧=${JSON.stringify(r)}`)
+      // [首跑实证补遗] 超时诊断：回执目录现有文件清单（区分「文件从未出现」与「内容不满足谓词」）
+      let listing = '(不可读)'
+      try {
+        listing = readdirSync(dirname(p)).join(', ') || '(空目录)'
+      } catch { /* 保留默认 */ }
+      throw new Error(`回执轮询超时（${timeoutMs}ms）：${label}——终帧=${JSON.stringify(r)}；回执目录=${listing}`)
     }
     await sleep(intervalMs)
   }
@@ -166,7 +171,8 @@ export async function closePWApp(appRef) {
   let timer = null
   const ev = await Promise.race([
     exitEvent,
-    new Promise((res) => { timer = setTimeout(() => { timedOut = true; res(null) }, 30_000) })
+    // [首跑实证补遗] 冷启动下 app.exit 会排队到 main 引导完成——30s 不够，放宽到 120s
+    new Promise((res) => { timer = setTimeout(() => { timedOut = true; res(null) }, 120_000) })
   ])
   if (timer !== null) clearTimeout(timer)
   if (timedOut) {
