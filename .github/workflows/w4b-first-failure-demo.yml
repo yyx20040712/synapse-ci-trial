@@ -45,11 +45,15 @@ jobs:
         shell: bash
         run: node node_modules/playwright/cli.js test --config=tests/diagnostics/wave2-first-failure/playwright.config.ts --project=app --retries=1 -g "W2 首败后框架重试绿"
 
-      # §3.2.1 即时取件：早于任何后续 PW 步；取件缺陷退出码 3 单列红（不吞）
+      # §3.2.1 即时取件：早于任何后续 PW 步；取件缺陷退出码 3 单列红（不吞）。
+      # §3.2.2 暂存根须由调用方（本作业）排他创建——取件器只往里写不建根
+      #（首轮 47512124921 实证：未预建⇒exit 2「staging-root 非目录」）
       - name: Collect round evidence
         if: ${{ always() && (steps.w2_fixture.outcome == 'success' || steps.w2_fixture.outcome == 'failure') }}
         shell: bash
-        run: node scripts/ci-e2e-evidence.mjs collect --staging-root "$RUNNER_TEMP/w4b-evidence" --slot w2-fixture --stamp "$PW_RUN_STAMP" --platform win32 --label playwright-cli --result-json "$RUNNER_TEMP/w4b-evidence-result/w2-fixture.json"
+        run: |
+          mkdir "$RUNNER_TEMP/w4b-evidence"
+          node scripts/ci-e2e-evidence.mjs collect --staging-root "$RUNNER_TEMP/w4b-evidence" --slot w2-fixture --stamp "$PW_RUN_STAMP" --platform win32 --label playwright-cli --result-json "$RUNNER_TEMP/w4b-evidence-result/w2-fixture.json"
 
       # §3.2.5 完整性检查＝has_publishable 门的输入（回执缺档/不合格不放行）
       - name: Evidence completeness check
