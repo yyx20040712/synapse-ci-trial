@@ -4,9 +4,9 @@
  *
  * 实现规格＝仓外 ~/synapse-archive/scripts-audits/20261205-w4a-win-run/IMPL-SPEC.md
  * （判读契约=20261205-w4a-prep/judge-receipts.mjs，schema synapse-w4a-receipt/1）。
- * 本轮＝SPEC §8 过渡轮：原样记录三份 argv（父 spawnArgs／A′ process.argv／
- * A 收到的 second-instance 原始 argv）的 Windows 实际映射进 argvMapping，供主控
- * 固化深对账判据；判读件只核来源标记（recorded=true＋数组非空＋含 attempt 标记）。
+ * argv 深对账判据已按 run 47510481589 实测固化（SPEC §5 D1/D2，判读件承载）；
+ * 本件仍原样记录三份 argv（父 spawnArgs／A′ process.argv／A 收到的
+ * second-instance 原始 argv）与 argvMapping 说明，不承载判读。
  *
  * 用法：
  *   node w4a-probe/driver.mjs                 —— 实跑（要求 win32；workflow 内执行）
@@ -212,7 +212,7 @@ function describeArgvMapping({ spawnArgs, processArgv, secondArgv, electronExe }
   parts.push(sa
     ? `A 收到的 second-instance argv[0]=${exeDesc(secondArgv[0], electronExe)}，${same ? '与 A′ processArgv 逐元素相等' : `与 A′ processArgv 不逐元素相等（长度 ${secondArgv.length} vs ${pa ? processArgv.length : '未知'}；首项分别为 ${JSON.stringify(secondArgv[0])} / ${JSON.stringify(pa ? processArgv[0] : null)}）`}`
     : 'A 收到的 second-instance argv 未取得（A′ 未完成或 A 未在运行）')
-  return `Windows 实际映射（首次探针原样记录，不剥离字段；SPEC §5/§8 过渡态，深对账判据待实测后固化）：${parts.join('；')}。`
+  return `Windows 实际映射（原样记录，不剥离字段；深对账判据已按 run 47510481589 实测固化＝SPEC §5 D1/D2，判读件承载）：${parts.join('；')}。`
 }
 
 /** PW 实例收尾的 code/signal 期望核对（IMPL-SPEC §2.5：A/B 正常收尾固定 code=0）。 */
