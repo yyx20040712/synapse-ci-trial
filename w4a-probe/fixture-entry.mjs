@@ -116,6 +116,10 @@ function writeReport() {
   }
 }
 
+// [二跑实证补遗] boot 帧立即落盘：main 求值起点的最早写盘证据（区分「main 引导晚」
+// 与「写路径中途失败」——Windows Electron stderr 被吞，只能靠文件时间线判别）
+writeReport()
+
 app.on('browser-window-created', () => {
   report.windowsCreated += 1
   writeReport()

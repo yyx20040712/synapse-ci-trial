@@ -12,7 +12,7 @@
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFile, readFileSync, lstatSync, realpathSync, readdirSync } from 'node:fs'
+import { readFile, readFileSync, lstatSync, realpathSync, readdirSync, statSync } from 'node:fs'
 import { dirname, win32 as winPath } from 'node:path'
 
 /** 文件 sha256（副本构建/夹具校验共用；bundle 量级一次读入即可）。 */
@@ -34,22 +34,47 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms))
 /**
  * 回执轮询（蓝本 pollReport 语义）：谓词满足→终读复核后返回；超时→抛错
  * （终帧随错误保留，不吞）。夹具回执为原子写，读到即整帧。
+ * [二跑实证补遗] Windows Electron 的 stderr 被吞（夹具诊断不可见）且轮询期
+ * readFile 连续失败而目录清单见文件——本件携带判别性仪器：每 tick 记 exists/
+ * size/mtime/读错误（readReport 把错误吞成 null，此处单独捕获原错误码），
+ * 每 5s 心跳打 driver stderr（workflow 日志可见），超时附完整诊断摘要。
  */
 export async function pollReport(p, pred, { label, timeoutMs = 30_000, intervalMs = 250 } = {}) {
-  const deadline = Date.now() + timeoutMs
+  const startedAt = Date.now()
+  const deadline = startedAt + timeoutMs
+  let firstExistsAt = null, firstReadOkAt = null, lastErr = null, lastSize = -1, lastMtime = null, lastBeat = 0
   for (;;) {
-    const r = await readReport(p)
+    let r = null
+    try {
+      const st = statSync(p)
+      if (firstExistsAt === null) firstExistsAt = Date.now() - startedAt
+      lastSize = st.size
+      lastMtime = st.mtimeMs
+    } catch (e) {
+      lastErr = `stat:${e instanceof Error ? (e.code ?? e.message) : String(e)}`
+    }
+    try {
+      r = JSON.parse(await readFile(p, 'utf-8'))
+      if (firstReadOkAt === null) firstReadOkAt = Date.now() - startedAt
+      lastErr = null
+    } catch (e) {
+      lastErr = `read/parse:${e instanceof Error ? (e.code ?? e.message) : String(e)}`
+    }
     if (r !== null && pred(r)) {
       const final = await readReport(p)
       if (final !== null && pred(final)) return final
     }
-    if (Date.now() > deadline) {
-      // [首跑实证补遗] 超时诊断：回执目录现有文件清单（区分「文件从未出现」与「内容不满足谓词」）
+    const now = Date.now()
+    if (now - lastBeat >= 5_000) {
+      lastBeat = now
+      console.error(`[poll-heartbeat] ${label} t=${now - startedAt}ms exists=${firstExistsAt !== null}@${firstExistsAt ?? '-'}ms readOk=${firstReadOkAt !== null}@${firstReadOkAt ?? '-'}ms size=${lastSize} mtime=${lastMtime ?? '-'} lastErr=${lastErr ?? '无'}`)
+    }
+    if (now > deadline) {
       let listing = '(不可读)'
       try {
         listing = readdirSync(dirname(p)).join(', ') || '(空目录)'
       } catch { /* 保留默认 */ }
-      throw new Error(`回执轮询超时（${timeoutMs}ms）：${label}——终帧=${JSON.stringify(r)}；回执目录=${listing}`)
+      throw new Error(`回执轮询超时（${timeoutMs}ms）：${label}——终帧=${JSON.stringify(r)}；诊断={existsAt:${firstExistsAt ?? 'null'}ms,readOkAt:${firstReadOkAt ?? 'null'}ms,size:${lastSize},mtime:${lastMtime ?? 'null'},lastErr:${lastErr ?? 'null'}}；回执目录=${listing}`)
     }
     await sleep(intervalMs)
   }
