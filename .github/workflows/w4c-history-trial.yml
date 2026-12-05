@@ -1,0 +1,272 @@
+# [④C W4C] 历史显式档接入 Windows 试验工作流（wave4-impl-plan §4/§5）。
+# 手动 workflow_dispatch 区分三臂：baseline＝③原门（无新增执行/取件/上传）、
+# fixture＝§3.3 wave2 夹具形态（无 Electron、不 build，装配同 w4b-first-failure-demo）、
+# candidate＝旧门＋本批全部拟常驻步骤（reader/full 即时取件＋audit 先于历史＋
+# 历史只加一命令＋逐格取件回调＋完整性检查＋已核证据上传门）。
+# push:main / pull_request 保留且固定跑 candidate（普通调用者不能选 baseline 跳门）。
+# 边界：本件是试验仓专用工作流，不构成正式门旁路；升门与否归④D 三组量时＋用户
+# 裁决。历史逐格取件依赖产品仓 run-history-e2e.mjs 的 SYNAPSE_CI_E2E_EVIDENCE_
+# STAGING 装配（④C 范围 A）：试验仓同步该实现前，candidate 历史格无回执会在
+# 完整性检查红（fail-closed，不软失败）。
+# 取件/暂存契约＝scripts/ci-e2e-evidence.mjs（④B 已收口）：暂存根由本作业排他
+# 预建（w4b 首轮实证：缺建即 collect exit 2）；回执落 <暂存根>/results/（publish/
+# 外）；PW_RUN_STAMP=ci-<run_id>-<attempt>-<label>；裸 CLI 轮 label=playwright-cli。
+name: w4c-history-trial
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      arm:
+        description: '试验臂：baseline=③原门 / fixture=§3.3 夹具 / candidate=旧门+§4 全链'
+        required: true
+        default: candidate
+        type: choice
+        options:
+          - baseline
+          - fixture
+          - candidate
+      base_sha:
+        description: '尾注检查基线 SHA（手动事件不自带 base/before，必须提供可解析 SHA）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: w4c-history-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  w4c-trial:
+    name: w4c 三臂试验（baseline／fixture／candidate）
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      # 臂解析：仅手动事件读输入；push/PR 恒 candidate（§5：原事件基线不可跳门）
+      - name: 解析试验臂
+        id: arm
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "value=${{ inputs.arm }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=candidate" >> "$GITHUB_OUTPUT"
+          fi
+
+      # fetch-depth 0：尾注检查需要事件基线（push 的 before / PR 的 base sha）
+      # 出现在本地历史内（同 ci.yml 原门）
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: 安装依赖（npm ci，lockfile 冻结）
+        run: npm ci
+
+      # [dep-change] 检查（三臂同闸；§5：手动事件不自带 PR base/before——必须
+      # 显式提供 base_sha 并核可解析，不得靠「基线不可用，跳过尾注」冒充原门；
+      # push/PR 仍用原事件基线与原跳过口径）
+      - name: 依赖变更尾注检查（[dep-change]）
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            BASE="${{ inputs.base_sha }}"
+            if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+              echo "::error::手动事件必须提供可解析的 base_sha 输入（同一事件基线）"
+              exit 1
+            fi
+          else
+            BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+            if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+              echo "::notice::基线不可用（新分支首推或强推重写），跳过尾注检查"
+              exit 0
+            fi
+          fi
+          if git diff --name-only "$BASE..HEAD" | grep -E '^(package(-lock)?\.json)$' >/dev/null; then
+            if ! git log --format=%B "$BASE..HEAD" | grep -q '\[dep-change\]'; then
+              echo "::error::package.json/lock 变更必须带 [dep-change] 提交尾注（K4 依赖防线）"
+              exit 1
+            fi
+          fi
+          echo "依赖无变更或已带尾注"
+
+      # §3.2.2 暂存根由调用方（本作业）排他创建——取件器只往里写不建根
+      #（w4b 首轮 47512124921 实证：未预建⇒exit 2「staging-root 非目录」）
+      - name: 预建取件暂存根（排他 mkdir，一次）
+        if: ${{ steps.arm.outputs.value != 'baseline' }}
+        shell: bash
+        run: mkdir "$RUNNER_TEMP/w4c-evidence"
+
+      # ── 原门步骤（baseline 与 candidate 共用，形态同 ci.yml verify）──
+      - name: 质量扫描（quality）
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        run: node scripts/check-quality.mjs
+
+      - name: 工单一致性（tickets）
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        run: node scripts/check-tickets.mjs
+
+      - name: Lint（max-lines 500 + 分层边界）
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        run: npm run lint
+
+      - name: 类型检查
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        run: npm run typecheck
+
+      - name: 单测 + 契约 + 覆盖率（vitest）
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        run: npm run test -- --coverage
+
+      - name: 构建（electron-vite build——普通 build 恰一次，历史档不在此列）
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        run: npm run build
+
+      - name: reader-text e2e（SYNAPSE_UNDO_ROLLOUT=off 回滚门，仅此步设）
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        id: reader_off
+        run: npx playwright test tests/e2e/reader-text.spec.ts --project=app
+        env:
+          CI: 'true'
+          SYNAPSE_UNDO_ROLLOUT: 'off'
+          PW_RUN_STAMP: ci-${{ github.run_id }}-${{ github.run_attempt }}-reader-off
+
+      # §3.2.1 即时取件：紧接 PW 步、早于下一 PW 步（后一步失败也不丢本轮）
+      - name: reader 轮即时取件（§3.2）
+        if: ${{ always() && steps.arm.outputs.value == 'candidate' && (steps.reader_off.outcome == 'success' || steps.reader_off.outcome == 'failure') }}
+        shell: bash
+        run: node scripts/ci-e2e-evidence.mjs collect --staging-root "$RUNNER_TEMP/w4c-evidence" --slot reader-off --stamp "ci-${{ github.run_id }}-${{ github.run_attempt }}-reader-off" --platform win32 --label playwright-cli --result-json "$RUNNER_TEMP/w4c-evidence/results/reader-off.json"
+
+      - name: 首屏 chunk 边界检查（pdfjs 不入入口 chunk——INV-184）
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        run: node scripts/check-first-screen-chunk.mjs
+
+      - name: e2e 全量（Playwright _electron，不带 project 过滤——app+已有 probe）
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        id: pw_full
+        run: npx playwright test
+        env:
+          CI: 'true'
+          PW_RUN_STAMP: ci-${{ github.run_id }}-${{ github.run_attempt }}-full
+
+      - name: 全量轮即时取件（§3.2）
+        if: ${{ always() && steps.arm.outputs.value == 'candidate' && (steps.pw_full.outcome == 'success' || steps.pw_full.outcome == 'failure') }}
+        shell: bash
+        run: node scripts/ci-e2e-evidence.mjs collect --staging-root "$RUNNER_TEMP/w4c-evidence" --slot pw-full --stamp "ci-${{ github.run_id }}-${{ github.run_attempt }}-full" --platform win32 --label playwright-cli --result-json "$RUNNER_TEMP/w4c-evidence/results/pw-full.json"
+
+      # baseline 保留 ③ 原门旧上传形态（position 同 ci.yml：全量之后、audit 之前）
+      - name: 上传 e2e 失败产物（baseline 旧门形态——报告与 trace 全根）
+        if: ${{ failure() && steps.arm.outputs.value == 'baseline' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # audit 保留在原全量后的旧门位置，且先于新增历史（新增历史失败不掩盖原可
+      # 执行的审计；两臂都跑）
+      - name: 依赖审计（高危即红）
+        if: ${{ steps.arm.outputs.value != 'fixture' }}
+        run: npm audit --omit=dev --audit-level=high
+
+      # §4.3 历史只加一命令：不套 Bash/Xvfb、不调 npm run test:e2e:all、不分拆
+      # build、不传自填 CELL/RUN_ID。父入口排他建包并自组两档 build；逐格取件
+      # 回调经 SYNAPSE_CI_E2E_EVIDENCE_STAGING 装配（SYNAPSE_* 剥离面——暂存路径
+      # 不进历史 build/PW 子环境），回执写 <暂存根>/results/，未启动格记 not_run
+      - name: 历史显式档（W2–W8 十格串行）
+        if: ${{ steps.arm.outputs.value == 'candidate' }}
+        id: history
+        run: node scripts/run-history-e2e.mjs --group all
+        env:
+          SYNAPSE_CI_E2E_EVIDENCE_STAGING: ${{ runner.temp }}/w4c-evidence
+
+      # ── fixture 臂：§3.3 wave2 首败夹具（无 Electron、不 build、retries=1）──
+      - name: 跑 wave2 首败夹具（§3.3——首败后框架重试绿、业务退出 0）
+        if: ${{ steps.arm.outputs.value == 'fixture' }}
+        id: w2_fixture
+        shell: bash
+        env:
+          PW_RUN_STAMP: ci-${{ github.run_id }}-${{ github.run_attempt }}-fixture
+        run: node node_modules/playwright/cli.js test --config=tests/diagnostics/wave2-first-failure/playwright.config.ts --project=app --retries=1 -g "W2 首败后框架重试绿"
+
+      - name: fixture 轮即时取件（§3.2，装配同 w4b demo-green）
+        if: ${{ always() && steps.arm.outputs.value == 'fixture' && (steps.w2_fixture.outcome == 'success' || steps.w2_fixture.outcome == 'failure') }}
+        shell: bash
+        run: node scripts/ci-e2e-evidence.mjs collect --staging-root "$RUNNER_TEMP/w4c-evidence" --slot w2-fixture --stamp "ci-${{ github.run_id }}-${{ github.run_attempt }}-fixture" --platform win32 --label playwright-cli --result-json "$RUNNER_TEMP/w4c-evidence/results/w2-fixture.json"
+
+      # §3.2.5 未启动轮记账（candidate）：仅真正未启动步记 not_run、不造摘要
+      - name: 记账 reader-off 未启动（not_run）
+        if: ${{ always() && steps.arm.outputs.value == 'candidate' && steps.reader_off.outcome == 'skipped' }}
+        shell: bash
+        run: node scripts/ci-e2e-evidence.mjs record-not-run --slot reader-off --result-json "$RUNNER_TEMP/w4c-evidence/results/reader-off.json" --reason "reader 步骤未启动（前序失败/跳过）——not_run 记账不造摘要"
+
+      - name: 记账 pw-full 未启动（not_run）
+        if: ${{ always() && steps.arm.outputs.value == 'candidate' && steps.pw_full.outcome == 'skipped' }}
+        shell: bash
+        run: node scripts/ci-e2e-evidence.mjs record-not-run --slot pw-full --result-json "$RUNNER_TEMP/w4c-evidence/results/pw-full.json" --reason "全量步骤未启动（前序失败/跳过）——not_run 记账不造摘要"
+
+      - name: 记账历史步未启动（not_run）
+        if: ${{ always() && steps.arm.outputs.value == 'candidate' && steps.history.outcome == 'skipped' }}
+        shell: bash
+        run: node scripts/ci-e2e-evidence.mjs record-not-run --slot history-all --result-json "$RUNNER_TEMP/w4c-evidence/results/history-all.json" --reason "历史步骤未启动（前序失败/跳过）——not_run 记账不造摘要"
+
+      # §3.2.5/④C 接线口径（CURRENT.md 34 行）：逐枚应执行轮 status='collected'
+      # 且 publishable=true、failed=0、仅真正未启动轮记 not_run；历史步成功⇒恰
+      # 10 份历史格回执且零 not_run（父层已跑、格回执缺失即红——含取件回调异常
+      # 的回执缺失面）。hasPublishable 只作上传门。
+      - name: 取件完整性检查（逐枚回执）
+        id: bundle
+        if: ${{ always() && steps.arm.outputs.value != 'baseline' }}
+        shell: bash
+        env:
+          HISTORY_OUTCOME: ${{ steps.history.outcome }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { appendFileSync, readdirSync, readFileSync } from 'node:fs'
+          const dir = process.env.RUNNER_TEMP + '/w4c-evidence/results'
+          let names = []
+          try { names = readdirSync(dir).filter((n) => n.endsWith('.json')) } catch {}
+          const results = names.map((n) => JSON.parse(readFileSync(dir + '/' + n, 'utf8')))
+          const collected = results.filter((r) => r.status === 'collected')
+          const notRun = results.filter((r) => r.status === 'not_run')
+          const problems = []
+          for (const r of results) {
+            if (r.status === 'failed') problems.push('failed receipt: ' + r.slot + ' ' + JSON.stringify(r.reasons ?? []))
+            if (r.status === 'collected' && r.publishable !== true) problems.push('collected but publishable!=true: ' + r.slot)
+            if (r.status === 'collected' && !(Array.isArray(r.publishedFiles) && r.publishedFiles.length > 0)) problems.push('collected but zero published files: ' + r.slot)
+          }
+          const historyReceipts = results.filter((r) => String(r.slot ?? '').startsWith('history-'))
+          if (process.env.HISTORY_OUTCOME === 'success') {
+            if (historyReceipts.length !== 10) problems.push('history step success but history receipts ' + historyReceipts.length + ' != 10')
+            const histNotRun = historyReceipts.filter((r) => r.status === 'not_run')
+            if (histNotRun.length !== 0) problems.push('history step success but not_run cell receipts: ' + histNotRun.length)
+          }
+          const hasPublishable = collected.some((r) => Array.isArray(r.publishedFiles) && r.publishedFiles.length > 0)
+          appendFileSync(process.env.GITHUB_OUTPUT, 'has_publishable=' + (hasPublishable ? 'true' : 'false') + '\n')
+          console.log('receipts=' + results.length + ' collected=' + collected.length + ' not_run=' + notRun.length + ' has_publishable=' + hasPublishable)
+          if (problems.length > 0) { console.error(problems.join('\n')); process.exit(1) }
+          EOF
+
+      # §3.2.6 上传门＝always() && has_publishable（非 failure()）：一个 job 一个
+      # 不可变包；摘要与本轮首败在同一 artifact；构建前失败无 PW 轮则不传
+      - name: 上传已核证据包（verified bundle）
+        if: ${{ always() && steps.bundle.outputs.has_publishable == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-evidence-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/w4c-evidence/publish
+          retention-days: 7
+          if-no-files-found: error
